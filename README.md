@@ -59,14 +59,6 @@ Only C4 is the released framework; C1–C3 are retained for reproducing that eva
 
 \* Scores from current re-run with fixed pipeline (cpp metric, architect 4-file output, build agent V3-ndk).
 
-**Key pipeline fixes applied across C3/C4:**
-- 32-bit AAOS property ID encoding (`_aaos_encode()` in AIDL agent)
-- CPP chunked generation (`CHUNK_SIZE=30`) — prevents `max_tokens` truncation for large domains (Body=84, Cabin=168, Powertrain=120 properties)
-- Markdown fence stripping — LLM occasionally wraps output in ` ```cpp ``` ` despite contract
-- `validate_cpp()` resolves `#include <IVehicleHardware.h>` via filesystem instead of raw text prepend — eliminates spurious `score=0.730` on all domains
-- `_score_and_log()` in C3/C4 combines `.h + .cpp` before clang++ validate — eliminates false `"use of undeclared identifier"` in final scoring
-- `VssVehicleHardware.cpp` uses unified `#include <aidl/.../VehicleProperty.h>` (compatible with merged `aidl_property/VehicleProperty.aidl` on GCP VM)
-
 ```
         C1 (baseline LLM)
        /                \
