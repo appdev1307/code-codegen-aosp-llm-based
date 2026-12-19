@@ -25,6 +25,12 @@ A typical run has four steps (commands in *Setup & Run* below):
 4. Optionally integrate the output into an AOSP source tree and build the Cuttlefish
    automotive target (*AOSP Source Tree Validation*).
 
+## Generated Artifacts and AOSP Build
+
+One C4 run generates several artifact types from the same VSS signals. The AIDL definitions, C++
+services, and SELinux rules are built together in the Android 14 source tree and run on Cuttlefish
+(see *C5 — Integration Steps*).
+
 ## Architecture
 
 ```
@@ -507,10 +513,6 @@ clean_verify() {
 ### Step 6 — Apply Generated Files and Full Build
 
 `apply_aosp14_fixes.sh` handles the complete integration in one script — copy AIDL/C++/glue artifacts, merge custom properties into `aidl_property/VehicleProperty.aidl`, update the frozen API hash (version 3), configure SELinux, and point Cuttlefish at the VSS service.
-
-The generated C++ files (`VehicleHalService{Domain}.h/.cpp`) are copied into the AOSP tree unchanged.
-The commands below configure AOSP itself and the service entry point, which is written by the
-rule-based `VssGlueAgent`.
 
 ```bash
 cd ~/aosp-14-auto
