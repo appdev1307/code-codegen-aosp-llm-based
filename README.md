@@ -14,10 +14,10 @@ AOSP version will cause AIDL interface mismatches and build failures.
 ## Using the Framework (Final Pipeline)
 
 The released framework is the final pipeline, **C4 Feedback** (`multi_main_c4_feedback.py`).
-C1–C3 are kept only to reproduce the design evaluation reported in the paper;
-C4 Minimal and C5 are optional add-ons.
+C1–C3 are kept only to reproduce the design evaluation reported in the paper.
+C5 is the integration step: it tests the C4 output in a full Android system.
 
-A typical run has four steps (commands in *Manual Setup & Run* below):
+A typical run has four steps (commands in *Setup & Run* below):
 
 1. Prepare the VSS signal input (`dataset/vss.json`); the pipeline converts it to YAML specifications.
 2. Build the ChromaDB knowledge base from the pinned AOSP repositories (step 2).
@@ -32,23 +32,9 @@ C1-C4: VSS Signals → Labelling → YAML Spec → Module Planner → Code Gener
                                                                       ↑
                                                   RAG (ChromaDB) + DSPy (MIPROv2)
 
-C5: VTS + HMI Generation (runs on Colab after C4, before Android Build)
-    ┌─────────────────────────────────────────────────────────────┐
-    │  Input: C4 YAML Spec + MODULE_PLAN.json (Colab outputs)     │
-    │         No AOSP build artifacts required                     │
-    ├─────────────────────────────────────────────────────────────┤
-    │  Agent 1: VTS Generator (RAG+DSPy)                          │
-    │    → VtsHalAutomotiveVehicleVss.cpp (tests 500 VSS props)   │
-    │  Agent 2: HMI App Generator (C4 DSPy programs reused)       │
-    │    → Kotlin fragments + XML layouts with real property IDs   │
-    ├─────────────────────────────────────────────────────────────┤
-    │  Android Build (GCP VM, after C5):                           │
-    │    → VssVehicleHardware service (C3/C4 C++ output)          │
-    │    → VTS test binary (C5 output)                             │
-    │  Cuttlefish Runtime:                                         │
-    │    → VssVehicleHardware serves VSS properties as IVehicle/default │
-    │    → VTS tests pass against the running service              │
-    └─────────────────────────────────────────────────────────────┘
+C5 (integration of the C4 output):
+    C4 output → multi_main_c5.py → VTS tests ───────────────┐
+    C4 output → apply_aosp14_fixes.sh → Android 14 build → Cuttlefish → atest
 ```
 
 **VHAL Architecture (Android 14 AIDL V3):**
@@ -70,12 +56,10 @@ Only C4 is the released framework; C1–C3 are retained for reproducing that eva
 | C2 Adaptive | `multi_main_adaptive.py` | Thompson Sampling prompt selection |  |
 | C3 RAG+DSPy | `multi_main_rag_dspy.py` | RAG context + DSPy optimised prompts | |
 | C4 Feedback | `multi_main_c4_feedback.py` | C3 + post-validation retry loop |  |
-| C4 Minimal | `gen_hal_minimal_c4.py` | Lightweight C4 (AIDL+CPP+SELinux only) |  |
 
 \* Scores from current re-run with fixed pipeline (cpp metric, architect 4-file output, build agent V3-ndk).
-| C5 VTS+HMI | `multi_main_c5.py` | VTS test + HMI app; reads from C4/C4-minimal output | — |
 
-**Key pipeline fixes applied across C3/C4/C4-minimal:**
+**Key pipeline fixes applied across C3/C4:**
 - 32-bit AAOS property ID encoding (`_aaos_encode()` in AIDL agent)
 - CPP chunked generation (`CHUNK_SIZE=30`) — prevents `max_tokens` truncation for large domains (Body=84, Cabin=168, Powertrain=120 properties)
 - Markdown fence stripping — LLM occasionally wraps output in ` ```cpp ``` ` despite contract
@@ -91,26 +75,26 @@ Only C4 is the released framework; C1–C3 are retained for reproducing that eva
         C4 (C3 + feedback loop)
         Note: Thompson in C4 tracks stats only — not active prompt selection
                ↓
-        C5 (VTS + HMI generation on Colab)
-          ├── Agent 1: VTS test generation
-          └── Agent 2: HMI app (C4 DSPy programs reused)
+        C5 (integration: VTS test generation)
                ↓
         Android Build (GCP VM)
                ↓
         Cuttlefish VTS (atest VtsHalAutomotiveVehicleVss)
 ```
 
-**What C5 reuses from C1-C4:**
-- All 12 optimised DSPy programs from `dspy_opt/saved/`
-- RAG retriever + ChromaDB (same 7 collections)
-- `rag_dspy_mixin.py` base class for all agents
-- `llm_client.py` Ollama wrapper
-- `output_c4_feedback/SPEC_FROM_VSS_*.yaml` and `MODULE_PLAN.json`
+### C5 — Integration Steps
 
-**What C5 adds:**
-- `VtsGeneratorAgent` — `VtsHalAutomotiveVehicleVss.cpp` testing all 500 VSS property IDs
-- `HMI app generator` — Kotlin fragments + XML layouts with real CarPropertyManager IDs
-- C5 results reported separately from C1-C4 comparison metrics
+C5 is not part of the C1–C4 score comparison. It takes the C4 output and checks it in a running
+Android 14 system.
+
+| # | Step | Where | Command or script | Details |
+|---|------|-------|-------------------|---------|
+| 1 | Generate the VTS tests from the C4 output | Colab | `multi_main_c5.py` | Setup & Run, 3c |
+| 2 | Copy the C4 output and the tests to the build VM | Colab → GCP | `gcloud storage cp` | Steps 4–5 |
+| 3 | Install AIDL, C++, SELinux policy, and service files into the AOSP tree | GCP VM | `apply_aosp14_fixes.sh` | Step 6, [1] |
+| 4 | Update the API dump and hash, then build the service and the image | GCP VM | `m` | Step 6, [2]–[9] |
+| 5 | Boot Cuttlefish and check the service | GCP VM | `launch_cvd` | Step 7 |
+| 6 | Build and run the 7 VTS tests | GCP VM | `mmm`, `atest` | Step 8 |
 
 ## Requirements
 
@@ -121,14 +105,7 @@ Only C4 is the released framework; C1–C3 are retained for reproducing that eva
 
 ---
 
-## Quick Start (Colab)
-
-Use the Colab notebook `RAG_Codegen_aosp_llm_based_full_v7.ipynb` for a guided run.
-It handles setup, all conditions, reporting, and Drive backup automatically.
-
----
-
-## Manual Setup & Run
+## Setup & Run
 
 ### 1. Environment Setup
 
@@ -213,7 +190,7 @@ python multi_main_c4_feedback.py
 ### 3b. Reproduce the Paper's Evaluation (optional)
 
 To reproduce the design evaluation exactly, follow the original order:
-C1 → C2 → DSPy → C3 → C4 → C5 → Android Build → VTS
+C1 → C2 → DSPy → C3 → C4 → C5 (VTS generation → Android Build → VTS)
 
 ```bash
 # ── C1: Baseline ───────────────────────────────────────────────
@@ -228,30 +205,18 @@ python multi_main_adaptive.py
 python multi_main_rag_dspy.py
 
 # ── C4: Feedback Loop: as in step 3 ────────────────────────────
-
-# ── C4 Minimal (alternative to full C4) ────────────────────────
-# Faster: generates only AIDL + CPP + SELinux (no architect, no full feedback loop)
-# Output: output_c4_minimal/  — valid input for C5 and apply_aosp14_fixes.sh
-python gen_hal_minimal_c4.py
-
-# ── C5: VTS + HMI Generation ───────────────────────────────────
-# Reads C4 or C4-minimal output automatically.
-# C4_OUTPUT_DIR auto-detects: output_c4_feedback/ → output_c4_minimal/
-python multi_main_c5.py
-# Or specify explicitly:
-# python multi_main_c5.py --c4-dir output_c4_minimal
-# Outputs:
-#   output_c5/vts/VtsHalAutomotiveVehicleVss.cpp
-#   output_c5/vts/Android.bp
-#   output_c5/vts/VtsHalAutomotiveVehicleVss.xml
-#   output_c5/hmi_app/
-
-# Upload C3/C4 generated source + C5 VTS to GCS for Android Build
-zip -r output_c4.zip output_c4_feedback/
-zip -r output_c5.zip output_c5/
-gsutil cp output_c4.zip gs://aosp-thesis-temp/
-gsutil cp output_c5.zip gs://aosp-thesis-temp/
 ```
+
+### 3c. C5: Generate the VTS Tests
+
+```bash
+# C4_INPUT selects the C4 output that the tests are generated for
+C4_INPUT=output_c4_feedback python multi_main_c5.py
+# Output used for integration: output_c5/vts/
+#   VtsHalAutomotiveVehicleVss.cpp, VtsHalAutomotiveVehicleVss.xml, Android.bp
+```
+
+The integration continues in *AOSP Source Tree Validation* (Steps 1–9). Step 5 shows the upload.
 
 ### 4. Analysis & Reporting
 
@@ -273,8 +238,6 @@ zip -r thesis_export.zip \
 ```
 
 ---
-
-## C5 — VTS + HMI Generation
 
 ## AOSP Source Tree Validation
 
@@ -431,7 +394,7 @@ gcloud storage buckets add-iam-policy-binding gs://aosp-thesis-temp \
   --role="roles/storage.objectAdmin"
 
 # Upload from Colab (or local):
-# gsutil cp output_c4.zip gs://aosp-thesis-temp/
+# gsutil cp output_c4_feedback.zip gs://aosp-thesis-temp/
 # gsutil cp output_c5.zip gs://aosp-thesis-temp/
 ```
 
@@ -455,7 +418,6 @@ screen -S aosp
 # Download outputs and integration script
 gcloud storage cp gs://aosp-thesis-temp/output_c4_feedback.zip ~/
 gcloud storage cp gs://aosp-thesis-temp/output_c5.zip ~/
-gcloud storage cp gs://aosp-thesis-temp/output_c4_minimal.zip ~/
 
 curl -O https://raw.githubusercontent.com/appdev1307/code-codegen-aosp-llm-based/main/apply_aosp14_fixes.sh
 chmod +x ~/apply_aosp14_fixes.sh
@@ -465,7 +427,6 @@ chmod +x ~/merge_vehicle_property.py
 
 unzip ~/output_c4_feedback.zip -d ~/output_c4
 unzip ~/output_c5.zip -d ~/output_c5
-unzip ~/output_c4_minimal.zip -d ~/output_c4_minimal
 
 cd ~/aosp-14-auto
 source build/envsetup.sh
@@ -474,14 +435,14 @@ lunch aosp_cf_x86_64_auto-trunk_staging-userdebug
 
 **Helper functions:**
 ```bash
-# Fully undo everything apply_aosp14_fixes.sh touches, so the next C3/C4 run
+# Fully undo everything apply_aosp14_fixes.sh touches, so the next C4 run
 # (or a clean build) starts from a pristine tree.
 #
 # apply_aosp14_fixes.sh now modifies files across SEVERAL git sub-repos:
 #   hardware/interfaces            — AIDL enums, impl/vss/, vhal/Android.bp,
 #                                    aidl/Android.bp (frozen flag), fcm_exclude.cpp
-#   device/google/cuttlefish       — device-tree sepolicy (hal_vehicle_vss.te,
-#                                    file_contexts), device_vendor.mk (VHAL swap),
+#   system/sepolicy                — vendor/vehicle_hal_*.te, vendor/file_contexts
+#   device/google/cuttlefish       — device_vendor.mk (VHAL swap),
 #                                    device.mk (disabled test modules)
 #   platform_testing               — continuous_native_tests.mk
 # AOSP uses repo, so each sub-repo is its own git tree → git checkout per repo.
@@ -534,7 +495,7 @@ restore_aosp() {
 ```
 ```bash
 # Discard previous run's build outputs + Cuttlefish runtime + running VM.
-# Run this together with restore_aosp before applying a new C4/C5 output.
+# Run this together with restore_aosp before applying a new C4 output.
 clean_verify() {
     # $ANDROID_PRODUCT_OUT phải được set bởi lunch trước khi gọi hàm này
     [ -z "$ANDROID_PRODUCT_OUT" ] && echo "ERROR: run lunch first" && return 1
@@ -570,7 +531,7 @@ restore_aosp
 clean_verify
 
 # [1] Apply fixes
-~/apply_aosp14_fixes.sh ~/output_c4_minimal ~/aosp-14-auto
+~/apply_aosp14_fixes.sh ~/output_c4 ~/aosp-14-auto
 
 # [2] Update API dumps
 rm -fr out/
@@ -598,14 +559,6 @@ grep "VEHICLE_CHILDREN" out/soong/.intermediates/hardware/interfaces/automotive/
 # [8] Build VSS service
 sed -i 's/#define LOG_TAG "VssVhal"/#undef LOG_TAG\n#define LOG_TAG "VssVhal"/' \
     hardware/interfaces/automotive/vehicle/aidl/impl/vss/VssVehicleService.cpp
-# remove manually code below from bool VehicleHalServiceBody::readRegister(int32_t propId, VehiclePropValue& out) const { in file hardware/interfaces/automotive/vehicle/aidl/impl/vss/VehicleHalServiceBody.cpp
-#case static_cast<int32_t>(VehicleProperty::VEHICLE_CHILDREN_CABIN_CHILDREN_SEAT_CHILDREN_ROW2_CHILDREN_DRIVERSIDE_CHILDREN_SWITCH_CHILDREN_ISUPENGAGED): {
-#    std::ifstream f(registerPath(propId));
-#    if (!f.good()) { out.prop = propId; out.value.int32Values = {0}; return true; }
-#    int32_t v = 0; f >> v;
-#    out.prop = propId; out.value.int32Values = {v};
-#    return true;
-#}
 m android.hardware.automotive.vehicle@V3-vss-service
 
 m android.hardware.automotive.vehicle-V3-ndk
@@ -632,92 +585,42 @@ grep -a -c 'vehicle@V3-emulator-service' /tmp/sc/vendor_a.img # should be 0
 > 6. `[6]` Generate `VssProperties.json` runtime config
 > 7. `[7]` Inject `LOCAL_VHAL_PRODUCT_PACKAGE` in Cuttlefish device tree
 
-> **Single source of SELinux policy.** This script now owns the VSS policy entirely and
-> writes it **only** into the Cuttlefish device tree. The old `update_vss_selinux.sh` helper
-> is obsolete and should be deleted — running both would create two `.te` files declaring
-> `hal_vehicle_vss` and the policy build would fail with `Duplicate declaration of type
-> hal_vehicle_vss`. The script also proactively removes any stale
-> `system/sepolicy/vendor/hal_vehicle_vss.te` (or `vehicle_hal_vss.te`) left by older runs.
->
-> Pass `--permissive` (or `VSS_PERMISSIVE=1`) to add `permissive hal_vehicle_vss;` while
-> gathering denials — remember to drop it before reporting final results.
-
-
 ### SELinux policy — where it lives and what it needs
 
-> **This section is reference only — `apply_aosp14_fixes.sh` [3/5] writes this policy
-> automatically. You do not run any SELinux command by hand.** It documents what the
-> script produces and the traps behind each rule, so the policy is understandable and
-> reproducible later.
+The service runs in one SELinux domain, `hal_vehicle_vss`. `VssGlueAgent` writes its policy,
+`vehicle_hal_vss.te`, from a fixed template and adds the `allow` rules of the generated
+`vehicle_hal_{domain}.te` files. `apply_aosp14_fixes.sh` (Step 6, [4]) copies the `.te` files to
+`system/sepolicy/vendor/` and adds the labels to `file_contexts` in the same directory.
 
-`apply_aosp14_fixes.sh` (Step 6) writes the VSS HAL policy into the **Cuttlefish device
-tree**, not into core `system/sepolicy/vendor/`. Core policy applies to every target
-and trips CTS neverallows; a leftover copy there also produces a
-`Duplicate declaration of type hal_vehicle_vss` build error (the script removes any such
-stale copy automatically). The policy lives at:
-
-```
-device/google/cuttlefish/shared/sepolicy/vendor/hal_vehicle_vss.te
-device/google/cuttlefish/shared/sepolicy/vendor/file_contexts
-```
-
-**`hal_vehicle_vss.te`:**
+**Template part of `vehicle_hal_vss.te`:**
 
 ```
 type hal_vehicle_vss, domain;
 type hal_vehicle_vss_exec, exec_type, vendor_file_type, file_type;
-
 init_daemon_domain(hal_vehicle_vss)
 hal_server_domain(hal_vehicle_vss, hal_vehicle)
-
+binder_use(hal_vehicle_vss)
+binder_call(hal_vehicle_vss, system_server)
+binder_call(system_server, hal_vehicle_vss)
+allow hal_vehicle_vss vndbinder_device:chr_file { read write open };
 allow hal_vehicle_vss self:process { fork sigchld };
-allow hal_vehicle_vss hal_vehicle_default:process signal;
-
-# IVehicle/default is labelled hal_vehicle_service (NOT vehicle_service) on AOSP 14.
-# Confirmed in system/sepolicy/private/service_contexts + public/service.te.
-allow hal_vehicle_vss hal_vehicle_service:service_manager add;
-
 allow hal_vehicle_vss vendor_configs_file:dir search;
 allow hal_vehicle_vss vendor_configs_file:file { read getattr open };
+
+# Simulated hardware register files — every domain's C++ implementation
+# performs real file I/O under /data/vendor/vss_hw/{domain}/ instead of
+# stubbing getValues/setValues, so this type is required unconditionally.
+type vss_hw_data_file, file_type, data_file_type;
+allow hal_vehicle_vss vss_hw_data_file:dir { search add_name write create };
+allow hal_vehicle_vss vss_hw_data_file:file { create read write open getattr unlink };
 ```
 
-**`file_contexts` (append once — idempotent):**
+**Labels added to `file_contexts`:**
 
 ```
 /vendor/bin/hw/android\.hardware\.automotive\.vehicle@V3-vss-service u:object_r:hal_vehicle_vss_exec:s0
+/data/vendor/vss_hw(/.*)?    u:object_r:vss_hw_data_file:s0
 ```
-
-**Things that bite (all confirmed during integration):**
-
-- **Service type is `hal_vehicle_service`, not `vehicle_service`.** The wrong name fails the
-  policy build with `unknown type vehicle_service`. `IVehicle/default` is labelled
-  `hal_vehicle_service` in `system/sepolicy/private/service_contexts`, and the type is
-  declared `protected_service, hal_service_type, service_manager_type` in
-  `public/service.te`.
-- **Do not touch `service_contexts`.** VSS registers under the existing `IVehicle/default`,
-  already labelled `hal_vehicle_service`. Adding a new `service_contexts` line causes a
-  duplicate / `type not defined` error. Reuse the existing label via the
-  `service_manager add` allow rule above.
-- **Only one `.te` per type across the whole tree.** If an earlier run left
-  `system/sepolicy/vendor/hal_vehicle_vss.te` (or a `file_contexts` line) behind, the build
-  fails with `Duplicate declaration of type hal_vehicle_vss`. Remove the stale core copy:
-  ```bash
-  rm -f system/sepolicy/vendor/hal_vehicle_vss.te
-  sed -i '/hal_vehicle_vss/d' system/sepolicy/vendor/file_contexts
-  ```
-- **Pushing a `.te` to a running device does nothing.** `init` loads the compiled
-  `vendor_sepolicy.cil` at boot — it never parses `.te` files dropped into
-  `/vendor/etc/selinux/`. Policy changes only take effect through a rebuild
-  (`m selinux_policy vendorimage`), not via `adb push`.
-- **`carwatchdog` gap (optional hardening).** Pointing `LOCAL_VHAL_PRODUCT_PACKAGE` at the
-  VSS service bypasses the `ifeq` block in `device_vendor.mk`, so
-  `BOARD_SEPOLICY_DIRS += .../auto/sepolicy/vhal` is not added and
-  `carwatchdog_client_domain(hal_vehicle_default)` does not apply to `hal_vehicle_vss`. The
-  service runs stably without it, but for long-running robustness add to the `.te`:
-  ```
-  carwatchdog_client_domain(hal_vehicle_vss)
-  binder_use(hal_vehicle_vss)
-  ```
 
 **Verifying the label took effect (after boot):**
 
@@ -807,12 +710,12 @@ chmod +x ./test_200_signals.sh
 ### Step 8 — Build VTS, Deploy VssVehicleHardware, Run Tests
 
 VssVehicleHardware is built into the full image (Step 6).
-This step builds the C5 VTS test, deploys on Cuttlefish, and runs validation.
+This step builds the VTS test, deploys on Cuttlefish, and runs validation.
 
 #### 8a — Build VTS Test (C5 output)
 
 ```bash
-# Copy C5 VTS test into AOSP tree
+# Copy the VTS tests (C5 output) into the AOSP tree
 rm -rf test/vts/vss_vehicle
 mkdir -p test/vts/vss_vehicle
 cp ~/output_c5/vts/VtsHalAutomotiveVehicleVss.cpp \
@@ -849,44 +752,17 @@ Step 7 — Launch Cuttlefish and Verify Base Image
 #### 8c — Run VTS
 
 ```bash
-# Run all 4 VTS tests
+# Run all 7 VTS tests
 atest VtsHalAutomotiveVehicleVss -- --serial 0.0.0.0:6520
 
-# Expected results:
-# [1/4] ServiceAvailable         : PASSED
-# [2/4] VssPropertiesRegistered  : PASSED  (500 props in getAllPropertyConfigs)
-# [3/4] AllIdsUnique             : PASSED
-# [4/4] AllIdsWellFormed         : PASSED
-```
-
-#### 8d — Install and verify HMI app
-
-We will improve this parter.
-
-```bash
-# Copy HMI app into AOSP packages
-rm -rf packages/apps/VssDashboard
-mkdir -p packages/apps/VssDashboard
-cp -r ~/output_c5/hmi_app/* packages/apps/VssDashboard/
-
-ls -l packages/apps/VssDashboard/
-ls -l packages/apps/VssDashboard/src/main/java/com/vss/
-
-# Build HMI app
-
-mmm packages/apps/VssDashboard 2>&1 | tail -5
-
-
-# Install on Cuttlefish
-adb root
-adb remount
-adb install out/target/product/vsoc_x86_64_only/system/app/VssDashboard/VssDashboard.apk    
-
-# Launch app
-adb -s 0.0.0.0:6520 shell am start -n com.vss.vehicleapp/.MainActivity
-
-# Verify app running
-adb -s 0.0.0.0:6520 shell ps -A | grep vehicleapp
+# Recorded result: 6/7 PASSED
+# [1/7] ServiceAvailable         : PASSED
+# [2/7] VssPropertiesRegistered  : PASSED  (500 props)
+# [3/7] AllIdsUnique             : PASSED
+# [4/7] AllIdsWellFormed         : PASSED
+# [5/7] VssPropertiesReadable    : PASSED
+# [6/7] VssPropertiesWritable    : PASSED
+# [7/7] VssPropertyRoundTrip     : FAILED  (499/500 props persisted, 0x21203064 failed)
 ```
 
 ### Step 9 — Clean Up
@@ -913,8 +789,7 @@ code-codegen-aosp-llm-based/
 ├── multi_main_adaptive.py         # C2: Adaptive pipeline
 ├── multi_main_rag_dspy.py         # C3: RAG+DSPy pipeline
 ├── multi_main_c4_feedback.py      # C4: Feedback loop pipeline
-├── gen_hal_minimal_c4.py          # C4-Minimal: lightweight AIDL+CPP+SELinux only
-├── multi_main_c5.py               # C5: VTS + HMI generation (reads C4/C4-minimal)
+├── multi_main_c5.py               # C5: integration, generates the VTS tests from the C4 output
 ├── agents/
 │   ├── rag_dspy_mixin.py          # RAG+DSPy shared logic
 │   ├── rag_dspy_architect_agent.py
@@ -949,15 +824,8 @@ code-codegen-aosp-llm-based/
 ├── output/                        # C1 output
 ├── output_adaptive/               # C2 output
 ├── output_rag_dspy/               # C3 output
-├── output_c4_feedback/            # C4 output (primary input for C5)
-├── output_c4_minimal/             # C4-Minimal output (also valid input for C5)
-└── output_c5/                     # C5 output
-    ├── vts/
-    │   ├── VtsHalAutomotiveVehicleVss.cpp
-    │   ├── Android.bp
-    │   └── VtsHalAutomotiveVehicleVss.xml
-    ├── hmi_app/
-    └── c5_results.json
+├── output_c4_feedback/            # C4 output
+└── output_c5/vts/                 # C5 output: VTS tests
 ```
 
 ## License
